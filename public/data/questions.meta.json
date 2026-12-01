@@ -1,0 +1,17 @@
+{
+  "title": "目视助航题库 · 刷题",
+  "count": 6346,
+  "skipped": 0,
+  "source": "D:\\DS工作区-D\\目视助航题库_刷题_分类搜索版.html",
+  "sourceSha256": "382c25e0c4135ac3b0ea1fb66f25413642a7b101188a3b395d47bc9f490d3c64",
+  "generatedAt": "2026-12-01T12:58:07.349Z",
+  "schema": "new",
+  "types": {
+    "单选题": 2464,
+    "多选题": 1620,
+    "判断题": 2262
+  },
+  "withImages": 781,
+  "imageFiles": 804,
+  "imageBytes": 7549856
+}

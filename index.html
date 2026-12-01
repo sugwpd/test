@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0b1730">
+  <meta name="description" content="手机端离线拍照识题：PP-OCRv5 本地识别 + 本地题库模糊检索，图片不上传，首次加载后可离线使用。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="离线识题">
+  <meta name="format-detection" content="telephone=no">
+  <title>离线识题 · 拍照搜答案</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./src/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/>
+            <path d="M8 12h8M12 8v8"/>
+          </svg>
+        </span>
+        <span class="brand-copy">
+          <strong>离线识题</strong>
+          <small>本地 OCR · 无后端</small>
+        </span>
+      </div>
+      <span id="networkBadge" class="network-badge is-checking" aria-live="polite">检测网络</span>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="heroTitle">
+        <div class="hero-glow" aria-hidden="true"></div>
+        <p class="eyebrow"><span class="pulse-dot"></span> PP-OCRv5 mobile · 图片不出本机</p>
+        <h1 id="heroTitle">拍下题目，<br><em>答案就在本机。</em></h1>
+        <p class="hero-copy">拍照或选择手机屏幕上的题目图片，在浏览器本地完成识别与题库检索。</p>
+
+        <div class="scan-visual" aria-hidden="true">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="scan-lines">
+            <span></span><span></span><span></span>
+          </div>
+          <div class="scan-beam"></div>
+        </div>
+
+        <label class="photo-button" for="photoInput">
+          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14.5 4h-5L8 6.5H5a2 2 0 0 0-2 2V18a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a2 2 0 0 0-2-2h-3L14.5 4Z"/>
+            <circle cx="12" cy="13" r="3.6"/>
+          </svg>
+          <span>拍照 / 从相册选择</span>
+        </label>
+        <input id="photoInput" class="visually-hidden" type="file" accept="image/*" capture="environment">
+        <p class="hero-hint">首次使用需下载识别模型，之后离线可用</p>
+
+        <div class="hero-actions">
+          <button id="manualToggle" class="text-button" type="button">手动输入题干</button>
+          <span class="action-divider" aria-hidden="true"></span>
+          <button id="modelPreload" class="text-button" type="button">提前缓存模型</button>
+        </div>
+      </section>
+
+      <section class="status-grid" aria-label="本地状态">
+        <article class="status-card">
+          <span class="status-label">本地题库</span>
+          <strong id="bankStatus" class="status-value">加载中…</strong>
+          <small id="bankMeta" class="status-meta">正在读取 questions.json</small>
+        </article>
+        <article class="status-card">
+          <span class="status-label">识别模型</span>
+          <strong id="modelStatus" class="status-value">未缓存</strong>
+          <small id="modelMeta" class="status-meta">首次约 35 MB · 之后离线</small>
+        </article>
+      </section>
+
+      <section id="modelPanel" class="panel model-panel" aria-labelledby="modelPanelTitle" hidden>
+        <div class="panel-heading">
+          <div>
+            <p class="panel-kicker">离线准备</p>
+            <h2 id="modelPanelTitle">首次使用需下载识别模型</h2>
+          </div>
+          <span id="modelPanelPercent" class="percent-pill">0%</span>
+        </div>
+        <p id="modelPanelText" class="panel-copy">正在下载 PP-OCRv5 mobile 检测与识别模型。下载完成后会保存在本机，之后离线可用。</p>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="识别模型下载进度">
+          <span id="modelProgressBar" class="progress-bar"></span>
+        </div>
+        <div class="progress-meta">
+          <span id="modelProgressDetail">模型 21 MB + 运行时 15 MB · 仅首次下载</span>
+          <button id="modelRetry" class="mini-button" type="button" hidden>重试下载</button>
+        </div>
+      </section>
+
+      <section id="previewSection" class="panel preview-panel" aria-labelledby="previewTitle" hidden>
+        <div class="panel-heading">
+          <div>
+            <p class="panel-kicker">当前图片</p>
+            <h2 id="previewTitle">待识别</h2>
+          </div>
+          <button id="clearImage" class="icon-button" type="button" aria-label="移除图片">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="preview-frame">
+          <img id="previewImage" alt="待识别的题目图片">
+        </div>
+        <div class="preview-actions">
+          <button id="retryOcr" class="secondary-button" type="button">重新识别当前图片</button>
+          <label for="photoInput" class="secondary-button secondary-button--ghost">换一张</label>
+        </div>
+      </section>
+
+      <section id="processingPanel" class="panel processing-panel" aria-live="polite" hidden>
+        <div class="processing-head">
+          <span class="spinner" aria-hidden="true"></span>
+          <div>
+            <p class="panel-kicker">本地处理中</p>
+            <h2 id="processingTitle">正在读取图片</h2>
+          </div>
+          <span id="processingPercent" class="percent-pill">0%</span>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="识别进度">
+          <span id="processingBar" class="progress-bar"></span>
+        </div>
+        <p id="processingDetail" class="processing-detail">图片不会上传到任何服务器</p>
+      </section>
+
+      <section id="errorPanel" class="panel error-panel" role="alert" hidden>
+        <div class="error-icon" aria-hidden="true">!</div>
+        <h2 id="errorTitle">出了点问题</h2>
+        <p id="errorMessage"></p>
+        <div class="panel-actions">
+          <button id="errorRetry" class="secondary-button" type="button">重试</button>
+          <button id="errorManual" class="secondary-button secondary-button--ghost" type="button">手动输入题干</button>
+        </div>
+      </section>
+
+      <section id="manualPanel" class="panel manual-panel" aria-labelledby="manualTitle" hidden>
+        <div class="panel-heading">
+          <div>
+            <p class="panel-kicker">兜底方式</p>
+            <h2 id="manualTitle">手动输入题干检索</h2>
+          </div>
+          <button id="manualClose" class="icon-button" type="button" aria-label="关闭手动输入">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <form id="manualForm">
+          <label class="visually-hidden" for="manualInput">题干文字</label>
+          <textarea id="manualInput" rows="5" maxlength="1000" placeholder="粘贴或输入题干，例如：机场管理机构应当至少每（ ）年开展一次…"></textarea>
+          <div class="manual-actions">
+            <span class="form-hint">支持少量错字，标点会自动忽略</span>
+            <button class="primary-button" type="submit">检索题库</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="resultSection" class="result-section" aria-live="polite" hidden>
+        <div id="autoResult" hidden></div>
+
+        <div id="candidatePanel" class="panel candidate-panel" hidden>
+          <div class="panel-heading">
+            <div>
+              <p class="panel-kicker">Top 5 候选</p>
+              <h2 id="candidateTitle">匹配度不足，请手动确认</h2>
+            </div>
+            <span id="candidateBestScore" class="score-badge">0.00</span>
+          </div>
+          <p id="candidateHint" class="panel-copy">最高分低于当前阈值，不会直接给出答案。请点选最符合的题目。</p>
+          <div id="candidateList" class="candidate-list"></div>
+        </div>
+
+        <div id="answerPanel" class="panel answer-panel" hidden></div>
+      </section>
+
+      <details id="ocrDetails" class="panel ocr-details" hidden>
+        <summary>
+          <span>查看 OCR 识别文本</span>
+          <span id="ocrConfidence" class="summary-meta"></span>
+        </summary>
+        <pre id="ocrText"></pre>
+        <p id="ocrRuntime" class="ocr-runtime"></p>
+      </details>
+
+      <details class="panel settings-panel">
+        <summary>
+          <span>匹配设置</span>
+          <span id="thresholdSummary" class="summary-meta">阈值 0.50</span>
+        </summary>
+        <div class="setting-row">
+          <div>
+            <label for="thresholdRange">自动给出答案的阈值</label>
+            <p>最高匹配分达到阈值才直接展示答案，否则只列出 Top 5 候选。</p>
+          </div>
+          <output id="thresholdValue" for="thresholdRange">0.50</output>
+        </div>
+        <input id="thresholdRange" type="range" min="0.1" max="0.95" step="0.05" value="0.5">
+        <div class="range-labels"><span>更宽松 0.10</span><span>更严格 0.95</span></div>
+        <button id="thresholdReset" class="mini-button" type="button">恢复默认 0.50</button>
+      </details>
+
+      <section class="offline-note">
+        <div class="offline-note-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 20h.01M5 12.5a10 10 0 0 1 14 0M8.5 15.5a5.5 5.5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/></svg>
+        </div>
+        <div>
+          <strong>断网也能继续用</strong>
+          <p>应用壳、题库、题目配图和已下载模型会缓存在本机。首次识别完成后，即使关闭网络重新打开也能识题。</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>纯前端 · 图片不上传 · 无云端 OCR</span>
+      <button id="installButton" class="footer-link" type="button" hidden>安装到桌面</button>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="imageDialog" class="image-dialog" aria-label="查看题目配图">
+    <button id="imageDialogClose" class="image-dialog-close" type="button" aria-label="关闭配图">×</button>
+    <img id="imageDialogImg" alt="题目配图">
+    <p class="image-dialog-hint">点击遮罩或按 Esc 关闭</p>
+  </dialog>
+
+  <script type="module" src="/src/app.js"></script>
+</body>
+</html>
