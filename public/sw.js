@@ -4,7 +4,7 @@
  * - Stale-while-revalidate for the question bank after install.
  * - Network-first navigation with an offline shell fallback.
  */
-const VERSION = '1.1.0';
+const VERSION = '1.3.0';
 const SHELL_CACHE = `offline-quiz-shell-${VERSION}`;
 const MODEL_CACHE = `offline-quiz-models-${VERSION}`;
 const IMAGE_CACHE = `offline-quiz-images-${VERSION}`;

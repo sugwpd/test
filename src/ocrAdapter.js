@@ -1,10 +1,13 @@
-import { createPPOcrV5 } from 'ffocr';
+import { createPaddleOcr, createPPOcrV5BrowserManifest } from 'ffocr';
 
 export const MODEL_CACHE_NAME = 'ffocr-models';
 export const MODEL_TOTAL_BYTES = 4_819_576 + 16_557_276 + 74_012 + 14_848_852 + 24_738;
 
 const DETECTION_BYTES = 4_819_576;
 const RECOGNITION_BYTES = 16_557_276;
+const DETECTION_LIMIT_SIDE_LEN = 640;
+const MAX_INPUT_SIDE = 1600;
+const RECOGNITION_BATCH_SIZE = 8;
 
 const PHASE_TEXT = {
   loading_dictionary: '正在加载中文字典',
@@ -94,6 +97,59 @@ function formatBytes(bytes) {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+/**
+ * Large camera photos are downscaled before detection. The detector itself
+ * works at 640px, so decoding and cropping a 12MP photo at full resolution is
+ * wasted work and noticeably slower on phones.
+ */
+async function prepareImageSource(blob) {
+  if (typeof createImageBitmap !== 'function') {
+    return { source: blob, downscaled: false, width: null, height: null };
+  }
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+  } catch {
+    try {
+      bitmap = await createImageBitmap(blob);
+    } catch {
+      return { source: blob, downscaled: false, width: null, height: null };
+    }
+  }
+
+  const width = bitmap.width;
+  const height = bitmap.height;
+  const longest = Math.max(width, height);
+  if (longest <= MAX_INPUT_SIDE) {
+    bitmap.close?.();
+    return { source: blob, downscaled: false, width, height };
+  }
+
+  const scale = MAX_INPUT_SIDE / longest;
+  const targetWidth = Math.max(1, Math.round(width * scale));
+  const targetHeight = Math.max(1, Math.round(height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context) {
+    bitmap.close?.();
+    return { source: blob, downscaled: false, width, height };
+  }
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, targetWidth, targetHeight);
+  context.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+  bitmap.close?.();
+  return {
+    source: canvas,
+    downscaled: true,
+    width: targetWidth,
+    height: targetHeight,
+    originalWidth: width,
+    originalHeight: height,
+  };
+}
+
 function wrapLoadError(error) {
   if (error instanceof OcrError) return error;
   const message = String(error?.message ?? error ?? '');
@@ -140,10 +196,16 @@ export class OcrAdapter {
   }
 
   buildEngine() {
-    return createPPOcrV5({
+    const manifest = createPPOcrV5BrowserManifest({
       baseUrl: this.baseUrl,
       dictionaryUrl: this.dictionaryUrl,
       modelVariant: 'mobile',
+    });
+    // 960 is the upstream default, but 640 is plenty for phone screenshots
+    // and cuts the detection tensor area by more than half.
+    manifest.detectionLimitSideLen = DETECTION_LIMIT_SIDE_LEN;
+    return createPaddleOcr({
+      manifest,
       // ffocr persists downloaded models through the Cache API.
       cacheModels: true,
       // The app ships the WASM-only ORT bundle, so never let ffocr select
@@ -158,6 +220,9 @@ export class OcrAdapter {
   }
 
   _handleProgress(event) {
+    if (this._phaseTimes && !this._phaseTimes[event.phase]) {
+      this._phaseTimes[event.phase] = performance.now();
+    }
     const progress = progressFromEvent(event);
     if (event.phase?.startsWith('loading_') || event.phase === 'warmup') {
       this.onStatus({ state: 'loading-model', progress });
@@ -213,13 +278,33 @@ export class OcrAdapter {
     if (fileOrBlob.size === 0) {
       throw new OcrError('OCR_BAD_IMAGE', '图片文件为空，请重新拍照或选择图片。');
     }
+    const totalStartedAt = performance.now();
     const engine = await this.ensureReady();
+    const initMs = performance.now() - totalStartedAt;
     this.onStatus({ state: 'recognizing', progress: { percent: 94, text: '正在处理图片', detail: '' } });
     try {
-      const result = await engine.ocr(fileOrBlob, {
+      const prepared = await prepareImageSource(fileOrBlob);
+      this._phaseTimes = {};
+      const inferenceStartedAt = performance.now();
+      const result = await engine.ocr(prepared.source, {
         onProgress: (event) => this._handleProgress(event),
-        maxRecognitionBatchSize: 8,
+        maxRecognitionBatchSize: RECOGNITION_BATCH_SIZE,
       });
+      const inferenceFinishedAt = performance.now();
+      const detectionStartedAt = this._phaseTimes.detecting ?? inferenceStartedAt;
+      const recognitionStartedAt = this._phaseTimes.recognizing ?? inferenceFinishedAt;
+      result.timings = {
+        initMs: Math.round(initMs),
+        inferenceMs: Math.round(inferenceFinishedAt - inferenceStartedAt),
+        detectionMs: Math.round(recognitionStartedAt - detectionStartedAt),
+        recognitionMs: Math.round(inferenceFinishedAt - recognitionStartedAt),
+        totalMs: Math.round(inferenceFinishedAt - totalStartedAt),
+        imageBytes: fileOrBlob.size,
+        imageWidth: prepared.width,
+        imageHeight: prepared.height,
+        downscaled: prepared.downscaled,
+      };
+      this._phaseTimes = null;
       if (!result.text.trim()) {
         throw new OcrError(
           'OCR_EMPTY_TEXT',

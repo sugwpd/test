@@ -1,7 +1,7 @@
 import { DEFAULT_MATCH_THRESHOLD, clampThreshold } from './search.js';
 
 export const THRESHOLD_STORAGE_KEY = 'offline-quiz.threshold';
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 function readStoredThreshold() {
   try {

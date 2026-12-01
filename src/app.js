@@ -147,8 +147,8 @@ function bindEvents() {
     else closeManual();
   });
   dom.manualClose.addEventListener('click', closeManual);
-  dom.modelPreload.addEventListener('click', preloadModel);
-  dom.modelRetry.addEventListener('click', preloadModel);
+  dom.modelPreload.addEventListener('click', () => preloadModel());
+  dom.modelRetry.addEventListener('click', () => preloadModel());
   dom.clearImage.addEventListener('click', clearImage);
   dom.retryOcr.addEventListener('click', rerunCurrent);
   dom.errorRetry.addEventListener('click', () => {
@@ -233,6 +233,14 @@ async function loadQuestions() {
       performSearch(state.lastQuery);
     }
     setTimeout(prefetchQuestionImages, 1200);
+    // Warm the OCR engine in the background so the first photo does not also
+    // pay for ORT session creation and model warmup.
+    setTimeout(() => {
+      if (state.busy || state.modelState !== 'idle') return;
+      if (navigator.connection?.saveData) return;
+      if (!navigator.onLine && !state.modelCached) return;
+      preloadModel({ quiet: true });
+    }, 2200);
   } catch (error) {
     console.error('题库加载失败', error);
     setBankError('加载失败');
@@ -313,6 +321,10 @@ async function prefetchQuestionImages() {
 
   const worker = async () => {
     while (cursor < urls.length && state.online) {
+      if (state.busy || state.modelState === 'loading') {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        continue;
+      }
       const url = urls[cursor];
       cursor += 1;
       try {
@@ -348,7 +360,7 @@ async function prefetchQuestionImages() {
   }
 }
 
-async function preloadModel() {
+async function preloadModel({ quiet = false } = {}) {
   if (state.busy) {
     showToast('请等待当前识别完成');
     return;
@@ -357,6 +369,7 @@ async function preloadModel() {
     showToast('识别模型已就绪，可以离线识别');
     return;
   }
+  if (state.modelState === 'loading') return;
   state.operation = 'preload';
   state.modelState = 'loading';
   dom.modelPanel.hidden = false;
@@ -373,13 +386,13 @@ async function preloadModel() {
   try {
     await state.ocr.ensureReady();
     await requestPersistentStorage();
-    showToast('识别模型已缓存，之后可离线识别');
+    if (!quiet) showToast('识别模型已缓存，之后可离线识别');
   } catch (error) {
     console.error('模型加载失败', error);
     showModelError(error);
-    showToast(getFriendlyErrorMessage(error));
+    if (!quiet) showToast(getFriendlyErrorMessage(error));
   } finally {
-    state.operation = null;
+    if (state.operation === 'preload') state.operation = null;
     dom.modelPreload.disabled = state.modelState === 'ready';
   }
 }
@@ -722,7 +735,10 @@ function updateOcrDetails(text, result) {
   dom.ocrConfidence.textContent = average == null ? `${result.lines?.length ?? 0} 行` : `平均置信度 ${(average * 100).toFixed(0)}%`;
   dom.ocrText.textContent = text;
   const provider = result.runtime?.provider ? result.runtime.provider.toUpperCase() : 'WASM';
-  dom.ocrRuntime.textContent = `PP-OCRv5 mobile · ONNX Runtime ${provider} · ${result.lines?.length ?? 0} 行文字 · 全程本地推理，图片未上传`;
+  const timing = result.timings?.inferenceMs != null
+    ? ` · 识别耗时 ${(result.timings.inferenceMs / 1000).toFixed(1)}s`
+    : '';
+  dom.ocrRuntime.textContent = `PP-OCRv5 mobile · ONNX Runtime ${provider}${timing} · ${result.lines?.length ?? 0} 行文字 · 全程本地推理，图片未上传`;
   dom.ocrDetails.open = false;
   dom.ocrDetails.hidden = false;
 }
@@ -1014,6 +1030,7 @@ function exposeDebugHandle() {
       runToken: state.runToken,
       lastQuery: state.lastQuery,
       lastSearch: state.lastSearch,
+      lastTimings: state.lastOcr?.timings ?? null,
       source: state.querySource,
     }),
     getModelBaseUrl: () => state.ocr.baseUrl,

@@ -187,12 +187,18 @@ await ocr.recognize(file);     // 返回 { text, lines, image, runtime }
 ocr.reset();                   // 释放会话
 ```
 
-内部使用：
+内部使用 `createPaddleOcr` + 自定义 manifest（仍是 PP-OCRv5 mobile）：
 
 ```js
-createPPOcrV5({
+const manifest = createPPOcrV5BrowserManifest({
   baseUrl: '…/models/pp-ocrv5/',
+  dictionaryUrl: '…/ppocrv5_dict.txt',
   modelVariant: 'mobile',
+});
+manifest.detectionLimitSideLen = 640;
+
+createPaddleOcr({
+  manifest,
   cacheModels: true,
   providerPreference: 'wasm',
   warmup: true,
@@ -203,6 +209,27 @@ createPPOcrV5({
 错误分类包括：模型下载失败、模型初始化失败、浏览器不支持、图片为空、未识别到文字、识别失败。每类都会转换为中文可读提示，并提供重试/手动检索入口。
 
 如需换用 `@siva-sub/client-ocr-app` 或自研本地 OCR，只需在适配器中替换 `buildEngine()` 和 `recognize()` 的实现，UI 不必改动。
+
+## 识别速度优化
+
+当前版本做了以下低风险优化：
+
+- **检测分辨率 960 → 640**：手机截图上的题目字号足够大，检测张量面积减少约 55%；识别准确率在示例题和图片题库上验证通过。
+- **大图预缩放**：超过 1600px 的照片先缩放到 1600px 长边，再送入 OCR；避免手机 12MP 原图在检测和裁剪阶段做无用功。小图不缩放。
+- **后台预热模型**：页面加载约 2.2 秒后自动初始化 OCR 模型并预热（`navigator.connection.saveData` 开启时跳过）。用户选图时通常已初始化完成，首图不再同时等待模型会话创建。
+- **配图预取让路**：OCR 进行中会暂停 804 张配图的后台预取，避免网络和 CPU 竞争。
+- **识别批次 8**：保持较低内存占用，适配手机浏览器。
+- **耗时显示**：“查看 OCR 识别文本”中会显示本次识别耗时，方便判断是网络、初始化还是推理慢。
+
+在本地 Edge Headless 上对比（同一张 1170×980 题目截图，模型已缓存）：
+
+```text
+优化前：首次识别约 2.7s，其中初始化 1.5s + 推理 1.2s
+优化后：后台预热后首次识别约 1.0s，仅推理
+稳定推理中位数：约 2.1s → 约 1.5s
+```
+
+手机实际速度取决于芯片、浏览器版本和图片大小；检测分辨率与大图预缩放通常能带来约 25%–40% 的提速。当前使用单线程 WASM，兼容性优先；未启用 WebGPU 或多线程 WASM，因为 GitHub Pages 无法直接设置跨源隔离响应头。
 
 ## PWA / 离线缓存
 
@@ -224,14 +251,14 @@ createPPOcrV5({
 - `offline-quiz-models-<VERSION>`：SW 额外缓存的模型/字典/WASM。
 - `offline-quiz-images-<VERSION>`：题目配图，按需 + 后台预取。
 
-题库加载完成约 1.2 秒后，应用会在后台以 4 个并发请求预取 804 张配图（约 7.2 MB），状态卡显示“配图缓存 x/804”，完成后显示“804 张配图可离线”。首次识别后，模型与运行时累计约 **35 MB**（模型约 21 MB + ONNX Runtime WASM 约 15 MB）；应用还会请求持久化存储权限，降低系统清理缓存的概率。
+题库加载完成约 1.2 秒后，应用会在后台以 4 个并发请求预取 804 张配图（约 7.2 MB），状态卡显示“配图缓存 x/804”，完成后显示“804 张配图可离线”。页面加载约 2.2 秒后还会自动预热 OCR 模型（省流量模式除外）；OCR 期间配图预取自动暂停。模型与运行时累计约 **35 MB**（模型约 21 MB + ONNX Runtime WASM 约 15 MB）；应用还会请求持久化存储权限，降低系统清理缓存的概率。
 
 ### 更新版本
 
 修改应用壳或题库后：
 
 1. 执行 `pnpm build`；
-2. 将 `public/sw.js` 的 `VERSION` 从 `1.1.0` 递增；
+2. 将 `public/sw.js` 的 `VERSION` 从 `1.3.0` 递增；
 3. 重新部署 `dist/`；
 4. 用户再次打开时新 SW 安装，旧缓存自动清理。
 
@@ -497,7 +524,7 @@ pnpm demo
 使用 Edge Headless + 本地 `vite preview`（`http://127.0.0.1:4173`）完成：
 
 - 题库加载：6,346 道，MiniSearch 索引成功。
-- 配图预取：804 张题目图片全部进入 `offline-quiz-images-1.1.0`，状态显示“804 张配图可离线”。
+- 配图预取：804 张题目图片全部进入 `offline-quiz-images-1.3.0`，状态显示“804 张配图可离线”。
 - 图片题验证：检索“如图所示立式灯具为（ ）。”，自动匹配 **0.956**，答案 **D. 滑行道边灯**，题干配图正常加载；点击图片可打开/关闭大图。
 - 低阈值候选：将阈值调到 0.95 后检索“图中电工所用的钢丝钳”，最高 **0.930 < 0.95**，显示 5 条候选且 4 条带缩略图；不会直接给答案。
 - 离线未见过的图片题：断网刷新后检索“图中电工所用的钢丝钳…”，答案 **B. 500V**，对应图片仍从缓存加载成功。
